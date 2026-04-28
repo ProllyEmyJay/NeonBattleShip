@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>NEON ARMADA: 200 LEVELS</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { 
+            background: #000; 
+            overflow: hidden; 
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            touch-action: none;
+            -webkit-user-select: none;
+            user-select: none;
+        }
+        canvas { display: block; }
+        #ui {
+            position: absolute; 
+            top: 20px; 
+            left: 20px; 
+            color: #fff;
+            pointer-events: none; 
+            text-shadow: 0 0 10px #0ff;
+            text-transform: uppercase; 
+            letter-spacing: 2px;
+            z-index: 10;
+        }
+        #ui-right {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            color: #fff;
+            pointer-events: none;
+            text-shadow: 0 0 10px #f0f;
+            text-align: right;
+            z-index: 10;
+        }
+        .stat { 
+            margin-bottom: 5px; 
+            font-size: clamp(14px, 2.5vw, 18px);
+        }
+        #level-tag { 
+            font-size: clamp(24px, 5vw, 32px); 
+            font-weight: bold; 
+            color: #0ff; 
+        }
+        #game-over-screen, #pause-screen {
+            display: none;
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #fff;
+            text-align: center;
+            background: rgba(0,0,0,0.8);
+            padding: 30px;
+            border: 2px solid #0ff;
+            border-radius: 10px;
+            z-index: 20;
+            pointer-events: all;
+        }
+        #game-over-screen h2, #pause-screen h2 {
+            font-size: 48px;
+            margin-bottom: 20px;
+        }
+        .btn {
+            background: transparent;
+            border: 2px solid #0ff;
+            color: #0ff;
+            padding: 10px 30px;
+            font-size: 20px;
+            cursor: pointer;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            margin: 10px;
+            transition: all 0.3s;
+        }
+        .btn:hover {
+            background: #0ff;
+            color: #000;
+            box-shadow: 0 0 20px #0ff;
+        }
+        #hp-bar {
+            position: absolute;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 200px;
+            height: 20px;
+            border: 2px solid #f00;
+            border-radius: 10px;
+            overflow: hidden;
+            z-index: 10;
+        }
+        #hp-fill {
+            width: 100%;
+            height: 100%;
+            background: linear-gradient(90deg, #f00, #f44);
+            transition: width 0.3s;
+        }
+        @media (max-width: 768px) {
+            #ui-right {
+                top: auto;
+                bottom: 20px;
+            }
+        }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    <div id="level-tag">LEVEL <span id="lvl">1</span></div>
+    <div class="stat">Poder: <span id="pwr" style="color:#f0f">BÁSICO</span></div>
+    <div class="stat">Score: <span id="score">0</span></div>
+    <div class="stat">Inimigos: <span id="enemy-count">0</span></div>
+</div>
+
+<div id="ui-right">
+    <div class="stat">Recorde: <span id="high-score">0</span></div>
+    <div class="stat">Combos: <span id="combo">x1</span></div>
+</div>
+
+<div id="hp-bar">
+    <div id="hp-fill"></div>
+</div>
+
+<div id="game-over-screen">
+    <h2>GAME OVER</h2>
+    <p style="font-size: 24px; margin: 10px;">Score Final: <span id="final-score">0</span></p>
+    <p style="margin: 10px;">Level Alcançado: <span id="final-level">0</span></p>
+    <button class="btn" onclick="restartGame()">RESTART</button>
+</div>
+
+<div id="pause-screen">
+    <h2>PAUSADO</h2>
+    <button class="btn" onclick="togglePause()">CONTINUAR</button>
+    <button class="btn" onclick="restartGame()">REINICIAR</button>
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+// Elementos UI
+const lvlEl = document.getElementById('lvl');
+const pwrEl = document.getElementById('pwr');
+const scoreEl = document.getElementById('score');
+const enemyCountEl = document.getElementById('enemy-count');
+const highScoreEl = document.getElementById('high-score');
+const comboEl = document.getElementById('combo');
+const hpFill = document.getElementById('hp-fill');
+const gameOverScreen = document.getElementById('game-over-screen');
+const pauseScreen = document.getElementById('pause-screen');
+const finalScoreEl = document.getElementById('final-score');
+const finalLevelEl = document.getElementById('final-level');
+
+// Ajuste responsivo
+function resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// Áudio Sintetizado com fallback
+let audioCtx;
+try {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+} catch(e) {
+    console.warn('Web Audio API não suportada');
+}
+
+function playSound(freq, type, duration, vol = 0.1) {
+    if (!audioCtx) return;
+    try {
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+    } catch(e) {}
+}
+
+// Configurações do Jogo
+let level = 1;
+let score = 0;
+let highScore = localStorage.getItem('neonArmadaHighScore') || 0;
+let combo = 1;
+let comboTimer = 0;
+let playerHP = 100;
+let isPaused = false;
+let isGameOver = false;
+let keys = {};
+let animationFrameId;
+
+highScoreEl.textContent = highScore;
+
+let player = {
+    x: canvas.width / 2,
+    y: canvas.height - 80,
+    w: 40,
+    h: 45,
+    speed: 8,
+    bullets: [],
+    lastShot: 0,
+    invincible: false,
+    invincibleTimer: 0
+};
+
+let enemies = [];
+let enemyBullets = [];
+let particles = [];
+let powerUps = [];
+
+// Definição de Armas
+const weaponProgression = [
+    { level: 1, name: "LASER AZUL", color: "#0ef", size: 4, speed: 12, freq: 400, fireRate: 150 },
+    { level: 15, name: "PLASMA ROXO", color: "#f0f", size: 7, speed: 15, freq: 600, fireRate: 130 },
+    { level: 40, name: "RAIO ALPHA", color: "#0f0", size: 10, speed: 18, freq: 800, fireRate: 110 },
+    { level: 80, name: "EXTERMINADOR", color: "#fff", size: 15, speed: 22, freq: 1000, fireRate: 90 },
+    { level: 120, name: "SUPERNOVA", color: "#ff0", size: 20, speed: 25, freq: 1200, fireRate: 70 }
+];
+
+function getWeapon(l) {
+    for (let i = weaponProgression.length - 1; i >= 0; i--) {
+        if (l >= weaponProgression[i].level) {
+            return weaponProgression[i];
+        }
+    }
+    return weaponProgression[0];
+}
+
+// Sistema de partículas
+function createParticles(x, y, color, count = 10) {
+    for (let i = 0; i < count; i++) {
+        particles.push({
+            x, y,
+            vx: (Math.random() - 0.5) * 4,
+            vy: (Math.random() - 0.5) * 4,
+            life: 1,
+            decay: 0.02 + Math.random() * 0.05,
+            color,
+            size: Math.random() * 3 + 1
+        });
+    }
+}
+
+// Input melhorado
+window.addEventListener('keydown', e => {
+    keys[e.code] = true;
+    if (e.code === 'KeyP' || e.code === 'Escape') {
+        if (!isGameOver) togglePause();
+    }
+    if (e.code === 'Space') {
+        e.preventDefault(); // Previne scroll
+    }
+    // Iniciar contexto de áudio na primeira interação
+    if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume();
+    }
+});
+
+window.addEventListener('keyup', e => keys[e.code] = false);
+
+// Suporte mobile
+canvas.addEventListener('touchstart', e => {
+    e.preventDefault();
+    if (isPaused || isGameOver) return;
+    keys['Space'] = true;
+    const touch = e.touches[0];
+    player.x = touch.clientX;
+});
+
+canvas.addEventListener('touchmove', e => {
+    e.preventDefault();
+    if (isPaused || isGameOver) return;
+    const touch = e.touches[0];
+    player.x = Math.max(30, Math.min(canvas.width - 30, touch.clientX));
+});
+
+canvas.addEventListener('touchend', e => {
+    e.preventDefault();
+    keys['Space'] = false;
+});
+
+// Sistema de Power-ups
+function spawnPowerUp(x, y) {
+    if (Math.random() < 0.1) { // 10% de chance
+        const types = ['health', 'speed', 'triple'];
+        const type = types[Math.floor(Math.random() * types.length)];
+        powerUps.push({
+            x, y,
+            type,
+            life: 500, // tempo de vida
+            color: type === 'health' ? '#0f0' : type === 'speed' ? '#ff0' : '#f0f'
+        });
+    }
+}
+
+function drawPlayerShip(x, y) {
+    ctx.save();
+    ctx.translate(x, y);
+    
+    // Efeito de invencibilidade
+    if (player.invincible && Math.floor(Date.now() / 100) % 2) {
+        ctx.globalAlpha = 0.5;
+    }
+    
+    // Brilho do motor
+    const engineGlow = ctx.createLinearGradient(0, 15, 0, 30);
+    engineGlow.addColorStop(0, '#0ff');
+    engineGlow.addColorStop(1, 'transparent');
+    ctx.fillStyle = engineGlow;
+    ctx.shadowBlur = 20;
+    ctx.shadowColor = "#0ff";
+    ctx.fillRect(-5, 15, 10, 15 + Math.random() * 10);
+
+    // Corpo da Nave
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, -25);
+    ctx.lineTo(-20, 20);
+    ctx.lineTo(-8, 10);
+    ctx.lineTo(8, 10);
+    ctx.lineTo(20, 20);
+    ctx.closePath();
+    ctx.stroke();
+    
+    // Preenchimento
+    const gradient = ctx.createLinearGradient(0, -25, 0, 20);
+    gradient.addColorStop(0, 'rgba(0, 255, 255, 0.3)');
+    gradient.addColorStop(1, 'rgba(0, 255, 255, 0.1)');
+    ctx.fillStyle = gradient;
+    ctx.fill();
+    
+    // Cabine
+    ctx.fillStyle = "rgba(0, 255, 255, 0.7)";
+    ctx.beginPath();
+    ctx.arc(0, -5, 5, 0, Math.PI * 2);
+    ctx.fill();
+    
+    ctx.restore();
+}
+
+function drawEnemyShip(x, y, hp = 1) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(Math.PI);
+    
+    ctx.shadowBlur = 15;
+    ctx.shadowColor = hp > 1 ? "#ff0" : "#f00";
+    ctx.strokeStyle = hp > 1 ? "#ff0" : "#f44";
+    ctx.lineWidth = 2;
+    ctx.fillStyle = `rgba(255, ${hp > 1 ? '255' : '68'}, ${hp > 1 ? '0' : '68'}, 0.2)`;
+
+    ctx.beginPath();
+    ctx.moveTo(0, -15);
+    ctx.lineTo(-20, -5);
+    ctx.lineTo(-15, 15);
+    ctx.lineTo(15, 15);
+    ctx.lineTo(20, -5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    
+    // Indicador de HP
+    if (hp > 1) {
+        ctx.fillStyle = "#ff0";
+        ctx.font = '10px Arial';
+        ctx.fillText(hp, -3, -10);
+    }
+    
+    ctx.restore();
+}
+
+function spawnEnemies() {
+    enemies = [];
+    enemyBullets = [];
+    const count = Math.min(4 + Math.floor(level / 3), 25);
+    
+    for (let i = 0; i < count; i++) {
+        const enemyType = Math.random() < 0.2 + (level * 0.005) ? 'elite' : 'normal';
+        const hp = enemyType === 'elite' ? 2 + Math.floor(level / 30) : 1;
+        
+        enemies.push({
+            x: Math.random() * (canvas.width - 60) + 30,
+            y: Math.random() * -canvas.height * 0.5 - 50,
+            speed: 1.5 + (level * 0.05),
+            w: 40, 
+            h: 30,
+            hp,
+            type: enemyType,
+            lastShot: Date.now() + Math.random() * 2000,
+            shootDelay: Math.max(500, 3000 - (level * 20)),
+            movePattern: Math.random() < 0.3 ? 'zigzag' : 'straight'
+        });
+    }
+    enemyCountEl.textContent = enemies.length;
+}
+
+function resetGame() {
+    level = 1;
+    score = 0;
+    combo = 1;
+    playerHP = 100;
+    player.x = canvas.width / 2;
+    player.y = canvas.height - 80;
+    player.bullets = [];
+    player.invincible = false;
+    player.invincibleTimer = 0;
+    enemyBullets = [];
+    enemies = [];
+    particles = [];
+    powerUps = [];
+    
+    lvlEl.textContent = level;
+    scoreEl.textContent = score;
+    comboEl.textContent = 'x1';
+    hpFill.style.width = '100%';
+    
+    updateWeaponUI();
+    spawnEnemies();
+    
+    isGameOver = false;
+    gameOverScreen.style.display = 'none';
+    pauseScreen.style.display = 'none';
+    isPaused = false;
+}
+
+function restartGame() {
+    if (animationFrameId) cancelAnimationFrame(animationFrameId);
+    
+    // Reset completo
+    level = 1;
+    score = 0;
+    combo = 1;
+    playerHP = 100;
+    player.x = canvas.width / 2;
+    player.y = canvas.height - 80;
+    player.bullets = [];
+    player.invincible = false;
+    player.invincibleTimer = 0;
+    enemyBullets = [];
+    enemies = [];
+    particles = [];
+    powerUps = [];
+    
+    lvlEl.textContent = level;
+    scoreEl.textContent = score;
+    comboEl.textContent = 'x1';
+    hpFill.style.width = '100%';
+    
+    updateWeaponUI();
+    spawnEnemies();
+    
+    isGameOver = false;
+    gameOverScreen.style.display = 'none';
+    pauseScreen.style.display = 'none';
+    isPaused = false;
+    
+    // Reiniciar loop de animação se necessário
+    if (!animationFrameId) {
+        draw();
+    }
+}
+
+function togglePause() {
+    isPaused = !isPaused;
+    pauseScreen.style.display = isPaused ? 'block' : 'none';
+    if (!isPaused && !animationFrameId) {
+        draw();
+    }
+}
+
+function gameOver() {
+    isGameOver = true;
+    if (score > highScore) {
+        highScore = score;
+        localStorage.setItem('neonArmadaHighScore', highScore);
+        highScoreEl.textContent = highScore;
+    }
+    
+    finalScoreEl.textContent = score;
+    finalLevelEl.textContent = level;
+    gameOverScreen.style.display = 'block';
+    
+    playSound(100, 'sawtooth', 0.5, 0.3);
+    createParticles(player.x, player.y, '#f00', 30);
+}
+
+function updateWeaponUI() {
+    const weapon = getWeapon(level);
+    pwrEl.textContent = weapon.name;
+    pwrEl.style.color = weapon.color;
+}
+
+function update() {
+    if (isPaused || isGameOver) return;
+    
+    // Atualizar timer de combos
+    if (comboTimer > 0) {
+        comboTimer--;
+        if (comboTimer <= 0) {
+            combo = 1;
+            comboEl.textContent = 'x1';
+        }
+    }
+    
+    // Invencibilidade temporária
+    if (player.invincible) {
+        player.invincibleTimer--;
+        if (player.invincibleTimer <= 0) {
+            player.invincible = false;
+        }
+    }
+    
+    // Movimento do jogador (teclado + suporte a ambas teclas)
+    if (keys['ArrowLeft'] || keys['KeyA']) player.x -= player.speed;
+    if (keys['ArrowRight'] || keys['KeyD']) player.x += player.speed;
+    
+    // Limitar posição do jogador
+    player.x = Math.max(30, Math.min(canvas.width - 30, player.x));
+    
+    // Tiro
+    const weapon = getWeapon(level);
+    if ((keys['Space'] || keys['KeyJ'] || keys['ArrowUp'] || keys['KeyW']) && 
+        Date.now() - player.lastShot > weapon.fireRate) {
+        
+        player.bullets.push({ 
+            x: player.x, 
+            y: player.y - 20, 
+            ...weapon 
+        });
+        
+        // Tiro triplo com power-up
+        if (keys['triple']) {
+            player.bullets.push({ 
+                x: player.x - 10, 
+                y: player.y - 15, 
+                ...weapon 
+            });
+            player.bullets.push({ 
+                x: player.x + 10, 
+                y: player.y - 15, 
+                ...weapon 
+            });
+        }
+        
+        player.lastShot = Date.now();
+        playSound(weapon.freq, 'sine', 0.1);
+    }
+
+    // Update Balas Player
+    player.bullets = player.bullets.filter(b => {
+        b.y -= b.speed;
+        return b.y > -50;
+    });
+
+    // Power-ups
+    powerUps = powerUps.filter(pu => {
+        pu.y += 1;
+        pu.life--;
+        
+        // Colisão com jogador
+        if (Math.abs(pu.x - player.x) < 25 && Math.abs(pu.y - player.y) < 25) {
+            switch(pu.type) {
+                case 'health':
+                    playerHP = Math.min(100, playerHP + 30);
+                    hpFill.style.width = playerHP + '%';
+                    playSound(800, 'sine', 0.2);
+                    break;
+                case 'speed':
+                    player.speed = 12;
+                    setTimeout(() => player.speed = 8, 5000);
+                    playSound(1000, 'sine', 0.2);
+                    break;
+                case 'triple':
+                    keys['triple'] = true;
+                    setTimeout(() => keys['triple'] = false, 5000);
+                    playSound(1200, 'sine', 0.2);
+                    break;
+            }
+            createParticles(pu.x, pu.y, pu.color, 15);
+            return false;
+        }
+        
+        return pu.life > 0 && pu.y < canvas.height;
+    });
+
+    // Inimigos
+    enemies = enemies.filter((en, ei) => {
+        // Padrões de movimento
+        if (en.movePattern === 'zigzag') {
+            en.x += Math.sin(Date.now() * 0.005 + ei) * 2;
+        }
+        
+        en.y += en.speed;
+        
+        // Limitar bordas
+        en.x = Math.max(20, Math.min(canvas.width - 20, en.x));
+
+        // Inimigo Atira
+        if (Date.now() - en.lastShot > en.shootDelay) {
+            enemyBullets.push({ 
+                x: en.x, 
+                y: en.y + 20,
+                speed: 3 + (level * 0.1)
+            });
+            en.lastShot = Date.now();
+        }
+
+        // Colisão Bala Player -> Inimigo
+        let enemyRemoved = false;
+        player.bullets = player.bullets.filter((b, bi) => {
+            if (!enemyRemoved && Math.abs(b.x - en.x) < 20 && Math.abs(b.y - en.y) < 20) {
+                en.hp--;
+                createParticles(b.x, b.y, b.color, 5);
+                
+                if (en.hp <= 0) {
+                    enemyRemoved = true;
+                    const points = en.type === 'elite' ? 150 : 50;
+                    score += points * combo;
+                    
+                    // Sistema de combos
+                    combo++;
+                    comboTimer = 120; // 2 segundos a 60fps
+                    comboEl.textContent = 'x' + combo;
+                    
+                    createParticles(en.x, en.y, en.type === 'elite' ? '#ff0' : '#f00', 20);
+                    spawnPowerUp(en.x, en.y);
+                    playSound(en.type === 'elite' ? 300 : 200, 'square', 0.1);
+                }
+                return false; // Remove a bala
+            }
+            return true;
+        });
+        
+        if (enemyRemoved) {
+            enemyCountEl.textContent = enemies.length;
+            return false; // Remove o inimigo
+        }
+
+        // Colisão Player -> Inimigo
+        if (!player.invincible && Math.hypot(player.x - en.x, player.y - en.y) < 35) {
+            playerHP -= 30;
+            hpFill.style.width = playerHP + '%';
+            player.invincible = true;
+            player.invincibleTimer = 60; // 1 segundo
+            
+            createParticles(player.x, player.y, '#f00', 10);
+            playSound(150, 'sawtooth', 0.2);
+            
+            if (playerHP <= 0) {
+                gameOver();
+                return false;
+            }
+        }
+
+        // Loop inimigos se passarem
+        if (en.y > canvas.height + 50) {
+            en.y = -50;
+            en.x = Math.random() * (canvas.width - 60) + 30;
+        }
+        
+        return true;
+    });
+
+    // Balas Inimigas
+    enemyBullets = enemyBullets.filter(eb => {
+        eb.y += eb.speed || 3;
+        
+        if (!player.invincible && Math.hypot(eb.x - player.x, eb.y - player.y) < 20) {
+            playerHP -= 20;
+            hpFill.style.width = playerHP + '%';
+            player.invincible = true;
+            player.invincibleTimer = 60;
+            
+            createParticles(eb.x, eb.y, '#f00', 8);
+            
+            if (playerHP <= 0) {
+                gameOver();
+                return false;
+            }
+            
+            return false; // Remove a bala que atingiu
+        }
+        
+        return eb.y < canvas.height + 20;
+    });
+
+    // Partículas
+    particles = particles.filter(p => {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.life -= p.decay;
+        return p.life > 0;
+    });
+
+    // Avançar level
+    if (enemies.length === 0) {
+        level++;
+        lvlEl.textContent = level;
+        updateWeaponUI();
+        spawnEnemies();
+        playSound(500, 'triangle', 0.3);
+    }
+}
+
+function draw() {
+    if (isPaused) {
+        animationFrameId = requestAnimationFrame(draw);
+        return;
+    }
+    
+    // Efeito de rastro
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Grid de fundo futurista
+    ctx.strokeStyle = 'rgba(0, 255, 255, 0.05)';
+    ctx.lineWidth = 1;
+    const gridSize = 50;
+    const offset = Date.now() * 0.02 % gridSize;
+    
+    for (let x = -gridSize + offset; x < canvas.width + gridSize; x += gridSize) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, canvas.height);
+        ctx.stroke();
+    }
+    
+    for (let y = -gridSize + offset; y < canvas.height + gridSize; y += gridSize) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(canvas.width, y);
+        ctx.stroke();
+    }
+
+    // Desenhar partículas primeiro (fundo)
+    particles.forEach(p => {
+        ctx.globalAlpha = p.life;
+        ctx.fillStyle = p.color;
+        ctx.shadowBlur = 5;
+        ctx.shadowColor = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+    });
+
+    // Power-ups
+    powerUps.forEach(pu => {
+        ctx.shadowBlur = 15;
+        ctx.shadowColor = pu.color;
+        ctx.fillStyle = pu.color;
+        ctx.beginPath();
+        ctx.arc(pu.x, pu.y, 8, 0, Math.PI * 2);
+        ctx.fill();
+        
+        ctx.fillStyle = '#fff';
+        ctx.font = '12px Arial';
+        ctx.textAlign = 'center';
+        const symbol = pu.type === 'health' ? '+' : pu.type === 'speed' ? '⚡' : '3x';
+        ctx.fillText(symbol, pu.x, pu.y + 4);
+    });
+
+    // Resetar efeitos
+    ctx.globalAlpha = 1;
+    ctx.shadowBlur = 0;
+    ctx.textAlign = 'left';
+
+    drawPlayerShip(player.x, player.y);
+    enemies.forEach(en => drawEnemyShip(en.x, en.y, en.hp));
+
+    // Balas do Player
+    player.bullets.forEach(b => {
+        ctx.shadowBlur = 15;
+        ctx.shadowColor = b.color;
+        
+        // Efeito de rastro para balas
+        const gradient = ctx.createLinearGradient(b.x, b.y, b.x, b.y - b.size * 2);
+        gradient.addColorStop(0, b.color);
+        gradient.addColorStop(1, 'transparent');
+        ctx.fillStyle = gradient;
+        ctx.fillRect(b.x - b.size/2, b.y - b.size * 2, b.size, b.size * 2);
+        
+        // Núcleo brilhante
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(b.x - 1, b.y, 2, b.size);
+    });
+
+    // Balas Inimigas
+    enemyBullets.forEach(eb => {
+        ctx.shadowBlur = 10;
+        ctx.shadowColor = "#f00";
+        
+        const gradient = ctx.createRadialGradient(eb.x, eb.y, 0, eb.x, eb.y, 6);
+        gradient.addColorStop(0, '#fff');
+        gradient.addColorStop(0.5, '#f00');
+        gradient.addColorStop(1, 'transparent');
+        
+        ctx.fillStyle = gradient;
+        ctx.beginPath();
+        ctx.arc(eb.x, eb.y, 6, 0, Math.PI*2);
+        ctx.fill();
+    });
+
+    // Resetar shadow
+    ctx.shadowBlur = 0;
+    
+    // Atualizar UI
+    scoreEl.textContent = score;
+    enemyCountEl.textContent = enemies.length;
+
+    if (!isGameOver) {
+        update();
+        animationFrameId = requestAnimationFrame(draw);
+    }
+}
+
+// Inicialização
+highScoreEl.textContent = highScore;
+updateWeaponUI();
+spawnEnemies();
+draw();
+
+// Tratamento de visibilidade da página
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden && !isPaused && !isGameOver) {
+        isPaused = true;
+        pauseScreen.style.display = 'block';
+    }
+});
+
+console.log('🚀 NEON ARMADA: 200 LEVELS - Pronto para batalha!');
+console.log('🎮 Controles: Setas/WASD para mover, Espaço para atirar, P para pausar');
+console.log('📱 Mobile: Toque na tela para mover e atirar automaticamente');
+</script>
+</body>
+</html>
